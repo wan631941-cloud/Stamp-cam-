@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Stamp Cam</title>
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:#000;color:#fff;font:16px/1.4 system-ui,-apple-system,Roboto,sans-serif;overflow:hidden}
+#app{position:fixed;inset:0;display:flex;flex-direction:column}
+#view{position:relative;flex:1;overflow:hidden;background:#111}
+video,#shot{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#shot{display:none;background:#000}
+#ov{position:absolute;right:12px;bottom:12px;text-align:right;font-size:clamp(15px,4.6vw,26px);line-height:1.2;text-shadow:0 1px 3px #000,0 0 2px #000;pointer-events:none;white-space:pre-line}
+#msg{position:absolute;left:12px;top:12px;right:12px;font-size:13px;background:#000a;padding:6px 10px;border-radius:8px;display:none}
+#top{display:flex;justify-content:space-between;align-items:center;padding:calc(env(safe-area-inset-top) + 8px) 12px 8px;gap:8px}
+#bar{display:flex;justify-content:space-around;align-items:center;padding:16px 12px calc(env(safe-area-inset-bottom) + 18px)}
+button{font:inherit;color:#fff;background:#ffffff22;border:0;border-radius:999px;min-width:48px;min-height:48px;padding:0 16px;cursor:pointer}
+button:focus-visible{outline:2px solid #4da3ff}
+#snap{width:76px;height:76px;border-radius:50%;background:#fff;border:6px solid #000;box-shadow:0 0 0 3px #fff;padding:0}
+#snap:active{transform:scale(.94)}
+.hide{display:none!important}
+#panel{position:fixed;left:0;right:0;bottom:0;background:#1c1c1e;border-radius:18px 18px 0 0;padding:18px 16px calc(env(safe-area-inset-bottom) + 18px);max-height:85vh;overflow:auto;transform:translateY(105%);transition:transform .25s}
+#panel.open{transform:none}
+#panel h2{font-size:18px;margin-bottom:12px}
+label{display:block;font-size:14px;color:#aaa;margin:14px 0 6px}
+input,textarea,select{width:100%;font:16px system-ui,sans-serif;background:#2c2c2e;color:#fff;border:1px solid #3a3a3c;border-radius:10px;padding:10px}
+textarea{min-height:84px;resize:vertical}
+.row{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+.row button{flex:1}
+.seg{display:flex;background:#2c2c2e;border-radius:10px;padding:3px}
+.seg button{flex:1;border-radius:8px;background:none;min-height:40px}
+.seg button.on{background:#0a84ff}
+.chk{display:flex;align-items:center;gap:10px;margin-top:14px;color:#fff;font-size:15px}
+.chk input{width:22px;height:22px}
+small{color:#888;display:block;margin-top:6px}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="top">
+    <button id="setBtn" aria-label="Settings">⚙ Settings</button>
+    <button id="flip" aria-label="Switch camera">⟲ Flip</button>
+  </div>
+  <div id="view">
+    <video id="vid" playsinline muted autoplay></video>
+    <img id="shot" alt="Captured photo">
+    <div id="ov"></div>
+    <div id="msg"></div>
+  </div>
+  <div id="bar">
+    <div id="camBar" style="display:contents">
+      <label style="margin:0"><button id="pickBtn" type="button">Gallery</button></label>
+      <button id="snap" aria-label="Take photo"></button>
+      <button id="locBtn">📍 GPS</button>
+    </div>
+    <div id="resBar" class="hide" style="display:contents">
+      <button id="retake">Retake</button>
+      <button id="save">Save</button>
+      <button id="share">Share</button>
+    </div>
+  </div>
+</div>
+<input type="file" id="file" accept="image/*" class="hide">
+
+<div id="panel" role="dialog" aria-label="Settings">
+  <h2>Settings</h2>
+  <label>Time</label>
+  <div class="seg"><button id="tAuto" class="on">Real time</button><button id="tCustom">Custom time</button></div>
+  <div id="customBox" class="hide">
+    <label for="dt">Start from</label>
+    <input type="datetime-local" id="dt" step="1">
+    <small>The clock keeps ticking from this time.</small>
+  </div>
+  <label for="addr">Address (auto from GPS — you can edit)</label>
+  <textarea id="addr" placeholder="Waiting for GPS…"></textarea>
+  <div class="row"><button id="refresh">Refresh GPS address</button></div>
+  <div class="chk"><input type="checkbox" id="coords"><span>Show GPS coordinates</span></div>
+  <label for="note">Extra note (optional)</label>
+  <input id="note" placeholder="e.g. Site visit">
+  <div class="row"><button id="close" style="background:#0a84ff">Done</button></div>
+</div>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const vid=$('vid'),ov=$('ov'),msg=$('msg'),shot=$('shot');
+const S={mode:'auto',offset:0,addr:'',lat:null,lon:null,coords:false,note:'',facing:'environment'};
+try{Object.assign(S,JSON.parse(localStorage.getItem('stampcam')||'{}'))}catch(e){}
+let stream=null,blob=null,addrEdited=false;
+const save=()=>{try{localStorage.setItem('stampcam',JSON.stringify({mode:S.mode,offset:S.offset,coords:S.coords,note:S.note,facing:S.facing}))}catch(e){}};
+const M=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const p2=n=>String(n).padStart(2,'0');
+const now=()=>new Date(Date.now()+(S.mode==='custom'?S.offset:0));
+function fmt(d){let h=d.getHours(),ap=h<12?'am':'pm';h=h%12||12;return `${d.getDate()} ${M[d.getMonth()]} ${d.getFullYear()} ${h}:${p2(d.getMinutes())}:${p2(d.getSeconds())} ${ap}`}
+function lines(){
+  const L=[fmt(now())];
+  if(S.addr)L.push(...S.addr.split(/\n|,\s*/).map(s=>s.trim()).filter(Boolean));
+  if(S.coords&&S.lat!=null)L.push(`${S.lat.toFixed(6)}, ${S.lon.toFixed(6)}`);
+  if(S.note)L.push(S.note);
+  return L;
+}
+function say(t,ms){msg.textContent=t;msg.style.display='block';clearTimeout(say.t);if(ms)say.t=setTimeout(()=>msg.style.display='none',ms)}
+function tick(){ov.textContent=lines().join('\n')}
+setInterval(tick,250);
+
+async function startCam(){
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:S.facing,width:{ideal:1920},height:{ideal:1080}},audio:false});
+    vid.srcObject=stream;vid.style.transform=S.facing==='user'?'scaleX(-1)':'';
+  }catch(e){say('Camera not available. Tap "Gallery" to pick a photo instead. (Camera needs https and permission.)')}
+}
+
+async function getLoc(){
+  if(!navigator.geolocation){say('GPS not supported',3000);return}
+  say('Getting GPS…');
+  navigator.geolocation.getCurrentPosition(async p=>{
+    S.lat=p.coords.latitude;S.lon=p.coords.longitude;
+    if(!S.addr)S.addr=`${S.lat.toFixed(5)}, ${S.lon.toFixed(5)}`;
+    say('Looking up address…');
+    try{
+      const r=await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&accept-language=en,ms&lat=${S.lat}&lon=${S.lon}`);
+      const j=await r.json(),a=j.address||{};
+      const road=[a.house_number,a.road].filter(Boolean).join(' ');
+      const area=a.suburb||a.neighbourhood||a.city_district||a.village||a.town||a.city||'';
+      const L=[road,area,a.state].filter(Boolean);
+      if(!addrEdited){S.addr=L.length?L.join('\n'):(j.display_name||S.addr);$('addr').value=S.addr}
+      say('Address updated',1500);
+    }catch(e){say('No internet for address — showing coordinates. You can type the address in Settings.',4000);if(!addrEdited)$('addr').value=S.addr}
+  },e=>say('GPS blocked or unavailable. Turn on Location, or type the address in Settings.',5000),{enableHighAccuracy:true,timeout:15000,maximumAge:30000});
+}
+
+function stamp(src,w,h,mirror){
+  const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d');
+  if(mirror){x.translate(w,0);x.scale(-1,1)}
+  x.drawImage(src,0,0,w,h);x.setTransform(1,0,0,1,0,0);
+  const fs=Math.round(Math.min(w,h)*0.045),pad=Math.round(fs*0.7),L=lines();
+  x.font=`${fs}px system-ui,Roboto,Arial,sans-serif`;x.textAlign='right';x.textBaseline='bottom';
+  x.shadowColor='rgba(0,0,0,.85)';x.shadowBlur=fs*.25;x.shadowOffsetY=fs*.06;x.fillStyle='#fff';
+  L.slice().reverse().forEach((t,i)=>x.fillText(t,w-pad,h-pad-i*fs*1.22));
+  return c;
+}
+function show(c){
+  c.toBlob(b=>{blob=b;shot.src=URL.createObjectURL(b);shot.style.display='block';vid.style.display='none';ov.style.display='none';
+    $('camBar').classList.add('hide');$('resBar').classList.remove('hide')},'image/jpeg',.92);
+}
+$('snap').onclick=()=>{
+  if(!vid.videoWidth){say('Camera not ready',2000);return}
+  show(stamp(vid,vid.videoWidth,vid.videoHeight,S.facing==='user'));
+};
+$('pickBtn').onclick=()=>$('file').click();
+$('file').onchange=e=>{
+  const f=e.target.files[0];if(!f)return;const img=new Image();
+  img.onload=()=>show(stamp(img,img.naturalWidth,img.naturalHeight,false));
+  img.src=URL.createObjectURL(f);e.target.value='';
+};
+$('retake').onclick=()=>{shot.style.display='none';vid.style.display='';ov.style.display='';$('resBar').classList.add('hide');$('camBar').classList.remove('hide')};
+const fname=()=>{const d=now();return `IMG_${d.getFullYear()}${p2(d.getMonth()+1)}${p2(d.getDate())}_${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}.jpg`};
+$('save').onclick=()=>{if(!blob)return;const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=fname();document.body.appendChild(a);a.click();a.remove();say('Saved to Downloads',2000)};
+$('share').onclick=async()=>{
+  if(!blob)return;const f=new File([blob],fname(),{type:'image/jpeg'});
+  if(navigator.canShare&&navigator.canShare({files:[f]})){try{await navigator.share({files:[f]})}catch(e){}}
+  else say('Sharing not supported — use Save',2500);
+};
+$('flip').onclick=()=>{S.facing=S.facing==='user'?'environment':'user';save();startCam()};
+$('locBtn').onclick=()=>{addrEdited=false;getLoc()};
+
+// settings
+const panel=$('panel');
+function toLocalInput(d){return `${d.getFullYear()}-${p2(d.getMonth()+1)}-${p2(d.getDate())}T${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`}
+function setMode(m){S.mode=m;$('tAuto').classList.toggle('on',m==='auto');$('tCustom').classList.toggle('on',m==='custom');$('customBox').classList.toggle('hide',m!=='custom');if(m==='custom')$('dt').value=toLocalInput(now());save()}
+$('setBtn').onclick=()=>{$('addr').value=S.addr;$('coords').checked=S.coords;$('note').value=S.note;setMode(S.mode);panel.classList.add('open')};
+$('close').onclick=()=>panel.classList.remove('open');
+$('tAuto').onclick=()=>setMode('auto');
+$('tCustom').onclick=()=>setMode('custom');
+$('dt').onchange=e=>{const d=new Date(e.target.value);if(!isNaN(d)){S.offset=d-Date.now();save()}};
+$('addr').oninput=e=>{S.addr=e.target.value;addrEdited=true};
+$('refresh').onclick=()=>{addrEdited=false;getLoc()};
+$('coords').onchange=e=>{S.coords=e.target.checked;save()};
+$('note').oninput=e=>{S.note=e.target.value;save()};
+
+if(!window.isSecureContext)say('Open this page over https (e.g. GitHub Pages) so the camera and GPS work.');
+startCam();getLoc();tick();
+}
+</script>
+</body>
+</html>
