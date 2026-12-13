@@ -9,7 +9,11 @@
 *{box-sizing:border-box;margin:0}
 html,body{height:100%;background:#000;color:#fff;font:16px/1.4 system-ui,-apple-system,Roboto,sans-serif;overflow:hidden}
 #app{position:fixed;inset:0;display:flex;flex-direction:column}
-#view{position:relative;flex:1;overflow:hidden;background:#111}
+#view{position:relative;flex:1;overflow:hidden;background:#111;touch-action:none}
+#zbar{display:flex;justify-content:center;align-items:center;gap:8px;padding:6px 8px;min-height:52px;flex-wrap:wrap}
+#zbar button{min-height:40px;min-width:48px;padding:0 12px;font-size:14px}
+#zbar button.on{background:#fff;color:#000}
+#zbar span{font-size:14px;color:#ffd60a}
 video,#shot{position:absolute;inset:0;width:100%;height:100%}
 video{object-fit:cover}
 #shot{display:none;background:#000;object-fit:contain}
@@ -40,7 +44,7 @@ textarea{min-height:84px;resize:vertical}
 .chk{display:flex;align-items:center;gap:10px;margin-top:14px;color:#fff;font-size:15px}
 .chk input{width:22px;height:22px}
 small{color:#888;display:block;margin-top:6px}
-@media (orientation:landscape){#app{flex-direction:row}#top{flex-direction:column;justify-content:space-around;padding:8px 8px 8px calc(env(safe-area-inset-left) + 8px)}#bar{flex-direction:column;justify-content:space-around;padding:8px calc(env(safe-area-inset-right) + 12px) 8px 12px}}
+@media (orientation:landscape){#app{flex-direction:row}#zbar{flex-direction:column;padding:8px 4px}#top{flex-direction:column;justify-content:space-around;padding:8px 8px 8px calc(env(safe-area-inset-left) + 8px)}#bar{flex-direction:column;justify-content:space-around;padding:8px calc(env(safe-area-inset-right) + 12px) 8px 12px}}
 </style>
 </head>
 <body>
@@ -58,6 +62,7 @@ small{color:#888;display:block;margin-top:6px}
     <div id="flash"></div>
     <div id="msg"></div>
   </div>
+  <div id="zbar"></div>
   <div id="bar">
     <div id="camBar" style="display:contents">
       <button id="pickBtn">Gallery</button>
@@ -101,6 +106,8 @@ const vid=$('vid'),ov=$('ov'),msg=$('msg'),shot=$('shot'),frame=$('frame'),view=
 const S={mode:'auto',offset:0,addr:'',lat:null,lon:null,coords:false,note:'',facing:'environment',orient:'auto'};
 try{Object.assign(S,JSON.parse(localStorage.getItem('stampcam')||'{}'))}catch(e){}
 let stream=null,blob=null,addrEdited=false,tilt=0,motionOK=false;
+let track=null,zHW=null,z=1,dz=1,backCams=[],lensIdx=0,zPending=false;
+const zbar=$('zbar');
 const save=()=>{try{localStorage.setItem('stampcam',JSON.stringify({mode:S.mode,offset:S.offset,coords:S.coords,note:S.note,facing:S.facing,orient:S.orient}))}catch(e){}};
 const M=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const p2=n=>String(n).padStart(2,'0');
@@ -153,13 +160,48 @@ function tick(){
 }
 setInterval(tick,250);addEventListener('resize',tick);
 
+// --- camera, zoom, lens ---
+const zr=()=>zHW?[zHW.min,zHW.max]:[1,5];
+function applyVT(){vid.style.transform=(S.facing==='user'?'scaleX(-1) ':'')+`scale(${dz})`}
+function drawZ(){
+  const [a,b]=zr(),P=[];if(a<0.95)P.push(+a.toFixed(1));P.push(1);if(b>=2)P.push(2);if(b>=5)P.push(5);
+  let h=P.map(p=>`<button data-z="${p}" class="${Math.abs(z-p)<0.05?'on':''}">${p}x</button>`).join('');
+  if(!P.some(p=>Math.abs(z-p)<0.05))h+=`<span>${z.toFixed(1)}x</span>`;
+  if(S.facing==='environment'&&backCams.length>1)h+=`<button id="lensBtn">Lens ${lensIdx+1}/${backCams.length}</button>`;
+  zbar.innerHTML=h;
+}
+function setZoom(v,quiet){
+  const [a,b]=zr();z=Math.min(b,Math.max(a,v));
+  if(zHW){if(!zPending){zPending=true;requestAnimationFrame(()=>{zPending=false;if(track)track.applyConstraints({advanced:[{zoom:z}]}).catch(()=>{})})}}
+  else{dz=z;applyVT()}
+  drawZ();if(!quiet)say(z.toFixed(1)+'x',700);
+}
+zbar.onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.id==='lensBtn'){nextLens();return}setZoom(+b.dataset.z)};
 async function startCam(){
   if(stream)stream.getTracks().forEach(t=>t.stop());
-  try{
-    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:S.facing,width:{ideal:2560},height:{ideal:1920}},audio:false});
-    vid.srcObject=stream;vid.style.transform=S.facing==='user'?'scaleX(-1)':'';
-  }catch(e){say('Camera not available. Tap "Gallery" to pick a photo instead. (Camera needs https and permission.)')}
+  const v={width:{ideal:2560},height:{ideal:1920},zoom:true};
+  const cam=S.facing==='environment'&&backCams.length>1?backCams[lensIdx]:null;
+  if(cam)v.deviceId={exact:cam.deviceId};else v.facingMode=S.facing;
+  try{stream=await navigator.mediaDevices.getUserMedia({video:v,audio:false})}
+  catch(e){try{delete v.zoom;delete v.deviceId;v.facingMode=S.facing;stream=await navigator.mediaDevices.getUserMedia({video:v,audio:false})}
+    catch(e2){say('Camera not available. Tap "Gallery" to pick a photo instead. (Camera needs https and permission.)');return}}
+  vid.srcObject=stream;track=stream.getVideoTracks()[0];
+  let c={};try{c=track.getCapabilities?track.getCapabilities():{}}catch(e){}
+  zHW=c.zoom&&c.zoom.max>c.zoom.min?c.zoom:null;
+  z=1;dz=1;applyVT();setZoom(1,true);
+  if(!backCams.length)findCams();
 }
+async function findCams(){
+  try{const d=await navigator.mediaDevices.enumerateDevices();
+    backCams=d.filter(x=>x.kind==='videoinput'&&/back|rear|environment/i.test(x.label));drawZ()}catch(e){}
+}
+function nextLens(){lensIdx=(lensIdx+1)%backCams.length;startCam().then(()=>say('Lens '+(lensIdx+1)+' of '+backCams.length,1500))}
+// pinch to zoom
+let p0=null;
+const dist=e=>Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);
+view.addEventListener('touchstart',e=>{if(e.touches.length===2)p0={d:dist(e),z}},{passive:true});
+view.addEventListener('touchmove',e=>{if(p0&&e.touches.length===2){e.preventDefault();setZoom(p0.z*dist(e)/p0.d)}},{passive:false});
+view.addEventListener('touchend',e=>{if(e.touches.length<2)p0=null});
 
 async function getLoc(){
   if(!navigator.geolocation){say('GPS not supported',3000);return}
@@ -194,14 +236,14 @@ function stamp(src,sw,sh,mirror,r,visW,visH){
   return c;
 }
 function show(c){
-  c.toBlob(b=>{blob=b;shot.src=URL.createObjectURL(b);shot.style.display='block';vid.style.display='none';frame.style.display='none';
+  c.toBlob(b=>{blob=b;shot.src=URL.createObjectURL(b);shot.style.display='block';vid.style.display='none';frame.style.display='none';zbar.style.visibility='hidden';
     $('camBar').classList.add('hide');$('resBar').classList.remove('hide')},'image/jpeg',.92);
 }
 $('snap').onclick=()=>{
   if(!vid.videoWidth){say('Camera not ready',2000);return}
   const fl=$('flash');fl.classList.add('on');setTimeout(()=>fl.classList.remove('on'),60);try{navigator.vibrate&&navigator.vibrate(30)}catch(e){}
   const vw=vid.videoWidth,vh=vid.videoHeight,R=view.getBoundingClientRect(),s=Math.max(R.width/vw,R.height/vh);
-  show(stamp(vid,vw,vh,S.facing==='user',rot(),Math.min(vw,R.width/s),Math.min(vh,R.height/s)));
+  show(stamp(vid,vw,vh,S.facing==='user',rot(),Math.min(vw,R.width/s)/dz,Math.min(vh,R.height/s)/dz));
 };
 $('pickBtn').onclick=()=>$('file').click();
 $('file').onchange=e=>{
@@ -209,7 +251,7 @@ $('file').onchange=e=>{
   img.onload=()=>show(stamp(img,img.naturalWidth,img.naturalHeight,false,0,img.naturalWidth,img.naturalHeight));
   img.src=URL.createObjectURL(f);e.target.value='';
 };
-$('retake').onclick=()=>{shot.style.display='none';vid.style.display='';frame.style.display='';$('resBar').classList.add('hide');$('camBar').classList.remove('hide')};
+$('retake').onclick=()=>{shot.style.display='none';vid.style.display='';frame.style.display='';zbar.style.visibility='';$('resBar').classList.add('hide');$('camBar').classList.remove('hide')};
 const fname=()=>{const d=now();return `IMG_${d.getFullYear()}${p2(d.getMonth()+1)}${p2(d.getDate())}_${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}.jpg`};
 $('save').onclick=()=>{if(!blob)return;const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=fname();document.body.appendChild(a);a.click();a.remove();say('Saved to Downloads',2000)};
 $('share').onclick=async()=>{
@@ -240,4 +282,4 @@ setOri(S.orient);startCam();getLoc();tick();
 }
 </script>
 </body>
-  </html>
+</html>
